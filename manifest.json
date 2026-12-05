@@ -1,0 +1,15 @@
+{
+  "name": "Investment Council — Arkitektur & DEMO Portal",
+  "short_name": "Investment Council",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#F6F4EF",
+  "theme_color": "#131B26",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='36' fill='%23131B26'/%3E%3Ctext x='96' y='124' text-anchor='middle' font-family='Georgia,serif' font-size='92' fill='%23F6F4EF'%3EIC%3C/text%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    }
+  ]
+}
