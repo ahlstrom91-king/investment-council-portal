@@ -85,10 +85,14 @@ function decodeBase64Utf8(b64) {
   return new TextDecoder("utf-8").decode(bytes);
 }
 
-async function fetchRepoFileText(filePath) {
-  const data = await ghFetch(
-    `/repos/${CONFIG.owner}/${CONFIG.repo}/contents/${encodeURIComponent(filePath).replace(/%2F/g, "/")}?ref=${CONFIG.branch}`
-  );
+async function fetchLatestCommitSha() {
+  const data = await ghFetch(`/repos/${CONFIG.owner}/${CONFIG.repo}/commits/${CONFIG.branch}?_ts=${Date.now()}`);
+  return (data && data.sha) || CONFIG.branch;
+}
+
+async function fetchRepoFileText(filePath, ref = CONFIG.branch) {
+  const encoded = encodeURIComponent(filePath).replace(/%2F/g, "/");
+  const data = await ghFetch(`/repos/${CONFIG.owner}/${CONFIG.repo}/contents/${encoded}?ref=${encodeURIComponent(ref)}&_ts=${Date.now()}`);
   if (!data || !data.content) throw new Error(`Kunde inte läsa ${filePath}`);
   return decodeBase64Utf8(data.content);
 }
@@ -109,19 +113,31 @@ function updateConnectionUI(connected, label) {
   }
 }
 
-async function loadLibrary({ autoSelectLatest = false, selectId = null } = {}) {
+async function loadLibrary({ autoSelectLatest = false, selectId = null, selectTicker = null } = {}) {
   if (!state.token) {
     updateConnectionUI(false);
     renderOnboarding();
     return;
   }
   try {
-    const raw = await fetchRepoFileText(CONFIG.indexPath);
+    const latestSha = await fetchLatestCommitSha();
+    state.latestSha = latestSha;
+    const raw = await fetchRepoFileText(CONFIG.indexPath, latestSha);
     const parsed = JSON.parse(raw);
     state.reports = Array.isArray(parsed.reports) ? parsed.reports : [];
     updateConnectionUI(true, `Ansluten · ${state.reports.length} rapporter`);
     renderReportList();
 
+    if (selectTicker) {
+      const needle = selectTicker.toUpperCase();
+      const target = state.reports.find(
+        (r) => (r.ticker || "").toUpperCase().includes(needle) || (r.id || "").toUpperCase().includes(needle)
+      );
+      if (target) {
+        await openReport(target);
+        return;
+      }
+    }
     if (selectId) {
       const target = state.reports.find((r) => r.id === selectId);
       if (target) {
@@ -161,7 +177,11 @@ function getFilteredReports() {
   } else if (state.sortBy === "alpha") {
     list = [...list].sort((a, b) => (a.company || "").localeCompare(b.company || "", "sv"));
   } else {
-    list = [...list].sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.id || "").localeCompare(a.id || ""));
+    list = [...list].sort(
+      (a, b) =>
+        (b.date || "").localeCompare(a.date || "") ||
+        (a.readme_rank ?? 9999) - (b.readme_rank ?? 9999)
+    );
   }
   return list;
 }
@@ -225,7 +245,7 @@ async function openReport(report) {
     </div>`;
 
   try {
-    const md = await fetchRepoFileText(report.path);
+    const md = await fetchRepoFileText(report.path, state.latestSha || CONFIG.branch);
     const rawHtml = window.marked ? window.marked.parse(md) : `<pre>${escapeHtml(md)}</pre>`;
     const safeHtml = window.DOMPurify ? window.DOMPurify.sanitize(rawHtml) : rawHtml;
     const ghUrl = `https://github.com/${CONFIG.owner}/${CONFIG.repo}/blob/${CONFIG.branch}/${report.path}`;
@@ -419,7 +439,7 @@ function startPollingRun(dispatchedAt) {
             matching.html_url,
             stepChips
           );
-          await loadLibrary({ autoSelectLatest: true });
+          await loadLibrary({ autoSelectLatest: true, selectTicker: state.activeRunTicker });
         } else {
           showRunTracker(
             "failed",
