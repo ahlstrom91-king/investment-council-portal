@@ -3,121 +3,277 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Investment Council — Analysportal &amp; CIO-Terminal</title>
-  <meta name="description" content="Familjekontorets analysportal för Investment Council: läs arkiverade 7-agenters aktieanalyser och initiera nya analyser direkt via CIO och GitHub Actions." />
+  <title>Investment Council — Private Research &amp; Analysarkiv</title>
+  <meta name="description" content="Familjekontorets privata analysportal för Investment Council: översikt, ranking och fördjupade 7-agenters aktieanalyser med direkt beställning till CIO." />
   <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%230E1B2A'/%3E%3Crect x='5' y='5' width='54' height='54' rx='6' fill='none' stroke='%23C5A25C' stroke-width='1.5'/%3E%3Ctext x='32' y='42' text-anchor='middle' font-family='Georgia,serif' font-size='27' fill='%23F5F1E8'%3EIC%3C/text%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,400;1,600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header class="site-header">
-    <div class="header-inner">
-      <div class="brand">
-        <button type="button" class="btn btn-sm mobile-drawer-btn" id="btn-mobile-drawer" aria-label="Öppna analyslista">Analyser</button>
-        <h1 class="brand-title">Investment Council</h1>
-        <span class="brand-sub">Digitalt Familjekontor &middot; 7-Agenters Analysportal</span>
-      </div>
-      <div class="header-actions">
-        <span class="conn-status" id="conn-status">
-          <span class="conn-dot"></span>
+  <div class="reading-progress" id="reading-progress" aria-hidden="true"></div>
+
+  <!-- Masthead -->
+  <header class="masthead">
+    <div class="masthead-inner">
+      <a href="#overview" class="brand-link" id="brand-home" aria-label="Tillbaka till analysöversikten">
+        <span class="brand-crest" aria-hidden="true">IC</span>
+        <span class="brand-copy">
+          <span class="brand-name">Investment Council</span>
+          <span class="brand-tagline">Private Research &middot; 7-Agenters Investeringsråd</span>
+        </span>
+      </a>
+
+      <nav class="masthead-actions" aria-label="Huvudverktyg">
+        <span class="conn-indicator" id="conn-status" title="Anslutningsstatus mot privat GitHub-arkiv">
+          <span class="conn-dot" aria-hidden="true"></span>
           <span id="conn-label">Ej ansluten</span>
         </span>
-        <button type="button" class="btn btn-sm" id="btn-refresh" title="Uppdatera rapportlistan">Uppdatera</button>
-        <button type="button" class="btn btn-sm" id="btn-theme">Mörkt läge</button>
-        <button type="button" class="btn btn-sm" id="btn-settings">Anslutning</button>
-      </div>
+
+        <button type="button" class="btn btn-brass" id="btn-open-dispatch" disabled title="Beställ ny 7-agenters aktieanalys (kortkommando: N)">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 2.5V13.5M2.5 8H13.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <span>Ny analys</span>
+        </button>
+
+        <button type="button" class="btn btn-icon" id="btn-refresh" title="Uppdatera analysarkivet" aria-label="Uppdatera analysarkivet">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 2.5V5.5H10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+
+        <button type="button" class="btn btn-subtle" id="btn-theme" title="Växla mellan elfenben och mörk marinblå">Nattläge</button>
+
+        <button type="button" class="btn btn-subtle" id="btn-settings">Anslutning</button>
+      </nav>
     </div>
   </header>
 
-  <section class="dispatch-bar" aria-label="Initiera ny aktieanalys">
-    <div class="dispatch-inner">
-      <form class="dispatch-form" id="dispatch-form">
-        <label class="sr-only" for="input-ticker">Aktie eller ticker</label>
-        <input
-          id="input-ticker"
-          class="input-field input-ticker"
-          type="text"
-          placeholder="Ticker / bolag (t.ex. NVIDIA, EVO.ST)"
-          required
-          autocomplete="off"
-        />
-        <label class="sr-only" for="input-focus">Valfritt fokus till CIO</label>
-        <input
-          id="input-focus"
-          class="input-field"
-          type="text"
-          placeholder="Valfritt fokus till CIO (t.ex. AI-marginaler, värdering eller konkurrens)"
-          autocomplete="off"
-        />
-        <label class="sr-only" for="select-model">AI-modell</label>
-        <select id="select-model" class="input-field" aria-label="Välj AI-modell">
-          <option value="auto">Modell: Auto</option>
-          <option value="claude">Claude</option>
-          <option value="gemini">Gemini</option>
-          <option value="openai">OpenAI</option>
-        </select>
-        <button type="submit" class="btn btn-primary" id="btn-dispatch" disabled>
-          Starta Investment Council
-        </button>
-      </form>
-      <div class="run-tracker" id="run-tracker" aria-live="polite"></div>
-    </div>
-  </section>
+  <!-- Live GitHub Actions Run Tracker (shown only during/after dispatch) -->
+  <section class="run-ribbon" id="run-tracker" aria-live="polite"></section>
 
-  <main class="workspace">
-    <aside class="library-rail" id="library-rail" aria-label="Arkiverade analyser">
-      <div class="library-controls">
-        <label class="sr-only" for="input-search">Sök analyser</label>
-        <input id="input-search" class="input-field" type="search" placeholder="Sök bolag, ticker eller beslut..." />
-        <div class="filter-row">
-          <div class="filter-tabs" role="tablist">
-            <button type="button" class="tab-btn active" data-filter="all">Alla</button>
-            <button type="button" class="tab-btn" data-filter="council">Council</button>
-            <button type="button" class="tab-btn" data-filter="thematic">Tema</button>
-            <button type="button" class="tab-btn" data-filter="scout">Scout</button>
+  <!-- Main Stage -->
+  <main class="page-stage" id="page-stage">
+    <!-- VIEW 1: Editorial Overview / Archive -->
+    <section class="view-overview" id="view-overview" aria-label="Analysöversikt">
+      <div class="container">
+        <header class="archive-hero">
+          <div class="hero-top">
+            <div>
+              <p class="eyebrow">Familjekontorets Analysarkiv</p>
+              <h1 class="hero-title">Investment Council Dossiers</h1>
+              <p class="hero-lead">
+                Oberoende 7-agenters bolagsanalyser med deterministisk värdering, makroregim och Djävulens Advokat — sammanställda för långsiktig kapitalallokering i SEK.
+              </p>
+            </div>
+            <div class="hero-cta-wrap">
+              <button type="button" class="btn btn-navy btn-lg" id="btn-hero-dispatch" disabled>
+                Initiera ny bolagsanalys
+              </button>
+              <span class="hero-hint">Skickar uppdrag direkt till CIO &amp; 6 specialister</span>
+            </div>
           </div>
-          <select id="select-sort" class="sort-select" aria-label="Sortera rapporter">
-            <option value="date">Senaste</option>
-            <option value="score">Högsta poäng</option>
-            <option value="alpha">A–Ö</option>
-          </select>
-        </div>
-        <div class="library-count" id="library-count">Laddar...</div>
-      </div>
-      <ul class="report-list" id="report-list"></ul>
-    </aside>
 
-    <section class="reader-pane" id="reader-pane" aria-label="Rapportläsare"></section>
+          <div class="archive-ledger" id="archive-ledger" aria-label="Arkivöversikt">
+            <div class="ledger-cell">
+              <span class="ledger-label">Arkiverade rapporter</span>
+              <span class="ledger-value" id="stat-total">—</span>
+            </div>
+            <div class="ledger-cell">
+              <span class="ledger-label">Högst rankad aktie</span>
+              <span class="ledger-value" id="stat-top">—</span>
+            </div>
+            <div class="ledger-cell">
+              <span class="ledger-label">Snittpoäng (Council)</span>
+              <span class="ledger-value" id="stat-avg">—</span>
+            </div>
+            <div class="ledger-cell">
+              <span class="ledger-label">Senast uppdaterad</span>
+              <span class="ledger-value" id="stat-latest">—</span>
+            </div>
+          </div>
+        </header>
+
+        <!-- Controls Bar -->
+        <div class="controls-bar" id="controls-bar">
+          <div class="search-wrap">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M10.8 10.8L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <label class="sr-only" for="input-search">Sök bolag, ticker eller beslut</label>
+            <input id="input-search" class="search-input" type="search" placeholder="Sök bolag, ticker, datum eller beslut..." autocomplete="off" />
+          </div>
+
+          <div class="controls-right">
+            <div class="segmented" role="tablist" aria-label="Filtrera rapporttyp">
+              <button type="button" class="seg-btn active" data-filter="all">Alla</button>
+              <button type="button" class="seg-btn" data-filter="council">Council</button>
+              <button type="button" class="seg-btn" data-filter="thematic">Tema</button>
+              <button type="button" class="seg-btn" data-filter="scout">Scout</button>
+            </div>
+
+            <label class="sr-only" for="select-sort">Sortering</label>
+            <select id="select-sort" class="editorial-select" aria-label="Sortera analyser">
+              <option value="date">Senaste först</option>
+              <option value="score">Högsta poäng</option>
+              <option value="alpha">Alfabetiskt (A–Ö)</option>
+            </select>
+
+            <div class="view-toggle" role="group" aria-label="Visningsläge">
+              <button type="button" class="vt-btn active" data-view="cards" title="Kortvy" aria-label="Kortvy">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect x="1.5" y="2" width="5.5" height="5" rx="1" stroke="currentColor" stroke-width="1.4"/>
+                  <rect x="9" y="2" width="5.5" height="5" rx="1" stroke="currentColor" stroke-width="1.4"/>
+                  <rect x="1.5" y="9" width="5.5" height="5" rx="1" stroke="currentColor" stroke-width="1.4"/>
+                  <rect x="9" y="9" width="5.5" height="5" rx="1" stroke="currentColor" stroke-width="1.4"/>
+                </svg>
+                <span>Kort</span>
+              </button>
+              <button type="button" class="vt-btn" data-view="table" title="Rankingtabell" aria-label="Rankingtabell">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M2 4H14M2 8H14M2 12H14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+                <span>Tabell</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="archive-meta-line">
+          <span id="library-count">Laddar analysarkiv...</span>
+        </div>
+
+        <!-- Archive Output Container (Cards OR Table OR Onboarding) -->
+        <div id="archive-content"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: Focused Editorial Dossier Reader -->
+    <section class="view-reader hidden" id="view-reader" aria-label="Rapportläsare"></section>
   </main>
 
-  <div class="modal-backdrop" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-    <div class="modal-panel">
-      <div class="modal-header">
-        <h3 id="modal-title">GitHub-anslutning &amp; Inställningar</h3>
-        <button type="button" class="btn btn-ghost btn-sm" id="btn-close-modal">Stäng</button>
+  <!-- Modal: Dispatch New Analysis -->
+  <div class="modal-backdrop" id="dispatch-modal" role="dialog" aria-modal="true" aria-labelledby="dispatch-modal-title">
+    <div class="modal-sheet modal-sheet-lg">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">CIO-Uppdrag</p>
+          <h2 id="dispatch-modal-title" class="modal-title">Initiera ny Investment Council-analys</h2>
+        </div>
+        <button type="button" class="btn btn-icon" id="btn-close-dispatch" aria-label="Stäng">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+        </button>
       </div>
-      <p style="font-size:0.86rem; color:var(--ink-secondary); margin:0 0 14px;">
-        Din Fine-Grained PAT lagras enbart i <code>localStorage</code> i denna webbläsare och används direkt mot
-        <code>ahlstrom91-king/investment-council-reports</code>. Inga nycklar skickas till någon tredje part.
+
+      <p class="modal-desc">
+        Förfrågan skickas direkt till CIO via GitHub Actions som samordnar Fundamental, Värdering, Teknisk, Makro, Risk och en blind Djävulens Advokat. Den färdiga rapporten publiceras och öppnas automatiskt här på sidan.
       </p>
-      <form id="modal-token-form">
-        <label for="modal-token-input" style="font-size:0.82rem; font-weight:600; display:block; margin-bottom:6px;">
-          GitHub Fine-Grained Token (Contents: Read, Actions: Read &amp; Write)
-        </label>
-        <input id="modal-token-input" class="input-field input-ticker" type="password" placeholder="github_pat_..." autocomplete="off" />
-        <div style="display:flex; justify-content:space-between; gap:10px; margin-top:16px;">
-          <button type="button" class="btn btn-sm" id="btn-clear-token">Rensa token</button>
-          <button type="submit" class="btn btn-primary btn-sm">Spara &amp; anslut</button>
+
+      <form id="dispatch-form" class="editorial-form">
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="input-ticker" class="form-label">Ticker eller bolagsnamn</label>
+            <input
+              id="input-ticker"
+              class="form-input form-input-mono"
+              type="text"
+              placeholder="t.ex. NVDA, EVO.ST, MSFT"
+              required
+              autocomplete="off"
+            />
+            <div class="quick-chips" aria-label="Snabbval">
+              <button type="button" class="chip-btn" data-ticker="MSFT">MSFT</button>
+              <button type="button" class="chip-btn" data-ticker="EVO.ST">EVO.ST</button>
+              <button type="button" class="chip-btn" data-ticker="INVE-B.ST">INVE-B.ST</button>
+              <button type="button" class="chip-btn" data-ticker="TSM">TSM</button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="select-model" class="form-label">AI-modell</label>
+            <select id="select-model" class="form-input" aria-label="Välj AI-modell">
+              <option value="auto">Auto (rekommenderad)</option>
+              <option value="claude">Claude</option>
+              <option value="gemini">Gemini</option>
+              <option value="openai">OpenAI</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="input-focus" class="form-label">Valfritt analysfokus till CIO</label>
+          <input
+            id="input-focus"
+            class="form-input"
+            type="text"
+            placeholder="t.ex. Marginalhållbarhet, kassaflödeskvalitet, värderingsrisk eller portföljinpassning"
+            autocomplete="off"
+          />
+        </div>
+
+        <div class="workflow-preview">
+          <span class="wp-step"><strong>Fas 0</strong> Live-marknadsdata</span>
+          <span class="wp-sep" aria-hidden="true">&rarr;</span>
+          <span class="wp-step"><strong>Fas 1–5</strong> 6 Specialister + Blind DA</span>
+          <span class="wp-sep" aria-hidden="true">&rarr;</span>
+          <span class="wp-step"><strong>Fas 6</strong> CIO-beslut &amp; Publicering</span>
+        </div>
+
+        <div class="modal-foot">
+          <button type="button" class="btn btn-subtle" id="btn-cancel-dispatch">Avbryt</button>
+          <button type="submit" class="btn btn-navy" id="btn-dispatch">Starta Investment Council</button>
         </div>
       </form>
-      <hr style="border:0; border-top:1px solid var(--border-hairline); margin:18px 0;" />
-      <div style="font-size:0.8rem; color:var(--ink-muted); line-height:1.55;">
-        <strong>Aktivera fullt 7-agenters AI-råd i molnet:</strong><br />
-        Lägg till <code>ANTHROPIC_API_KEY</code> (Claude), <code>GEMINI_API_KEY</code> (Gemini) eller <code>OPENAI_API_KEY</code> under
-        <a href="https://github.com/ahlstrom91-king/investment-council-reports/settings/secrets/actions" target="_blank" rel="noopener">Repository Secrets</a>
-        i <code>investment-council-reports</code>. Utan LLM-nyckel körs automatiskt den deterministiska quant-föranalysen.
+    </div>
+  </div>
+
+  <!-- Modal: GitHub Connection Settings -->
+  <div class="modal-backdrop" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">Säkerhet &amp; Arkiv</p>
+          <h2 id="modal-title" class="modal-title">GitHub-anslutning</h2>
+        </div>
+        <button type="button" class="btn btn-icon" id="btn-close-modal" aria-label="Stäng">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+
+      <p class="modal-desc">
+        Din Fine-Grained PAT lagras enbart lokalt i <code>localStorage</code> i din webbläsare och anropar direkt
+        <code>ahlstrom91-king/investment-council-reports</code> utan någon mellanhand.
+      </p>
+
+      <form id="modal-token-form" class="editorial-form">
+        <div class="form-group">
+          <label for="modal-token-input" class="form-label">
+            GitHub Fine-Grained Token (Contents: Read, Actions: Read &amp; Write)
+          </label>
+          <input id="modal-token-input" class="form-input form-input-mono" type="password" placeholder="github_pat_..." autocomplete="off" />
+        </div>
+
+        <div class="modal-foot modal-foot-split">
+          <button type="button" class="btn btn-danger-ghost" id="btn-clear-token">Rensa token</button>
+          <div class="modal-foot-right">
+            <button type="button" class="btn btn-subtle" id="btn-cancel-settings">Stäng</button>
+            <button type="submit" class="btn btn-navy">Spara &amp; anslut</button>
+          </div>
+        </div>
+      </form>
+
+      <div class="modal-note">
+        <strong>Fullt 7-agenters AI-råd i molnet:</strong>
+        Hantera <code>GEMINI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code> eller <code>OPENAI_API_KEY</code> under
+        <a href="https://github.com/ahlstrom91-king/investment-council-reports/settings/secrets/actions" target="_blank" rel="noopener">Repository Secrets</a>.
       </div>
     </div>
   </div>

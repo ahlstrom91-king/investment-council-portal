@@ -1,7 +1,6 @@
-/* Investment Council Portal — Zero-Secrets GitHub API Client
- * Connects directly from the user's browser to the private repo
- * ahlstrom91-king/investment-council-reports via a Fine-Grained PAT
- * stored strictly in browser localStorage.
+/* Investment Council Portal — Private Banking & Editorial Client
+ * Zero-secrets browser client connecting directly to private repo
+ * ahlstrom91-king/investment-council-reports via Fine-Grained PAT in localStorage.
  */
 
 const CONFIG = {
@@ -12,12 +11,16 @@ const CONFIG = {
   indexPath: "reports/index.json",
   storageKeyToken: "ic_portal_github_pat_v1",
   storageKeyTheme: "ic_portal_theme_v1",
+  storageKeyView: "ic_portal_archive_view_v1",
 };
 
 const state = {
   token: localStorage.getItem(CONFIG.storageKeyToken) || "",
   reports: [],
+  latestSha: null,
   activeReportId: null,
+  mode: "overview", // "overview" | "reader"
+  archiveView: localStorage.getItem(CONFIG.storageKeyView) || "cards", // "cards" | "table"
   filterType: "all",
   sortBy: "date",
   searchQuery: "",
@@ -25,6 +28,7 @@ const state = {
   activeRunId: null,
   activeRunTicker: "",
   activeRunStartedAt: null,
+  tocObserver: null,
 };
 
 const el = (id) => document.getElementById(id);
@@ -46,7 +50,7 @@ function toggleTheme() {
 
 function updateThemeButton(theme) {
   const btn = el("btn-theme");
-  if (btn) btn.textContent = theme === "dark" ? "Ljust läge" : "Mörkt läge";
+  if (btn) btn.textContent = theme === "dark" ? "Elfenben" : "Nattläge";
 }
 
 /* -------------------- GitHub REST API -------------------- */
@@ -92,75 +96,165 @@ async function fetchLatestCommitSha() {
 
 async function fetchRepoFileText(filePath, ref = CONFIG.branch) {
   const encoded = encodeURIComponent(filePath).replace(/%2F/g, "/");
-  const data = await ghFetch(`/repos/${CONFIG.owner}/${CONFIG.repo}/contents/${encoded}?ref=${encodeURIComponent(ref)}&_ts=${Date.now()}`);
+  const data = await ghFetch(
+    `/repos/${CONFIG.owner}/${CONFIG.repo}/contents/${encoded}?ref=${encodeURIComponent(ref)}&_ts=${Date.now()}`
+  );
   if (!data || !data.content) throw new Error(`Kunde inte läsa ${filePath}`);
   return decodeBase64Utf8(data.content);
 }
 
-/* -------------------- Connection & Library -------------------- */
+/* -------------------- Helpers & Classification -------------------- */
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function scoreTier(scoreNum) {
+  if (typeof scoreNum !== "number") return "";
+  if (scoreNum >= 62) return "high";
+  if (scoreNum >= 52) return "mid";
+  return "low";
+}
+
+function actionTier(actionText, scoreNum) {
+  const txt = String(actionText || "").toLowerCase();
+  if (txt.includes("exit") || txt.includes("sälj") || txt.includes("avoid") || txt.includes("undvik") || txt.includes("reduce") || txt.includes("trim")) {
+    return "low";
+  }
+  if (txt.includes("strong buy") || txt.includes("köp") || txt.includes("accumulate") || txt.includes("hold")) {
+    if (typeof scoreNum === "number" && scoreNum >= 60) return "high";
+    return "mid";
+  }
+  return scoreTier(scoreNum);
+}
+
+function formatScore(scoreNum, type) {
+  if (typeof scoreNum === "number") {
+    return `${scoreNum.toFixed(1).replace(".", ",")} / 100`;
+  }
+  if (type === "scout") return "Scout";
+  if (type === "thematic") return "Tema";
+  return "—";
+}
+
 function updateConnectionUI(connected, label) {
   const badge = el("conn-status");
   const text = el("conn-label");
-  const dispatchBtn = el("btn-dispatch");
+  const topDispatch = el("btn-open-dispatch");
+  const heroDispatch = el("btn-hero-dispatch");
   if (connected) {
     badge.classList.add("connected");
-    text.textContent = label || "Ansluten (Privat arkiv)";
-    dispatchBtn.disabled = false;
+    text.textContent = label || "Ansluten";
+    if (topDispatch) topDispatch.disabled = false;
+    if (heroDispatch) heroDispatch.disabled = false;
   } else {
     badge.classList.remove("connected");
     text.textContent = "Ej ansluten";
-    dispatchBtn.disabled = true;
+    if (topDispatch) topDispatch.disabled = true;
+    if (heroDispatch) heroDispatch.disabled = true;
   }
 }
 
-async function loadLibrary({ autoSelectLatest = false, selectId = null, selectTicker = null } = {}) {
+/* -------------------- Data Loading & Routing -------------------- */
+async function loadLibrary({ openId = null, openTicker = null, stayOnCurrent = false } = {}) {
   if (!state.token) {
     updateConnectionUI(false);
+    showOverview(false);
     renderOnboarding();
     return;
   }
+
   try {
     const latestSha = await fetchLatestCommitSha();
     state.latestSha = latestSha;
     const raw = await fetchRepoFileText(CONFIG.indexPath, latestSha);
     const parsed = JSON.parse(raw);
     state.reports = Array.isArray(parsed.reports) ? parsed.reports : [];
-    updateConnectionUI(true, `Ansluten · ${state.reports.length} rapporter`);
-    renderReportList();
 
-    if (selectTicker) {
-      const needle = selectTicker.toUpperCase();
+    updateConnectionUI(true, `Ansluten · ${state.reports.length} rapporter`);
+    updateArchiveLedger();
+    renderArchive();
+
+    if (openTicker) {
+      const needle = openTicker.toUpperCase();
       const target = state.reports.find(
-        (r) => (r.ticker || "").toUpperCase().includes(needle) || (r.id || "").toUpperCase().includes(needle)
+        (r) =>
+          (r.ticker || "").toUpperCase().includes(needle) ||
+          (r.id || "").toUpperCase().includes(needle)
       );
       if (target) {
         await openReport(target);
         return;
       }
     }
-    if (selectId) {
-      const target = state.reports.find((r) => r.id === selectId);
+
+    if (openId) {
+      const target = state.reports.find((r) => r.id === openId);
       if (target) {
         await openReport(target);
         return;
       }
     }
-    if (autoSelectLatest && state.reports.length > 0) {
-      await openReport(state.reports[0]);
-    } else if (!state.activeReportId && state.reports.length > 0) {
-      await openReport(state.reports[0]);
+
+    const hashMatch = window.location.hash.match(/^#report\/(.+)$/);
+    if (hashMatch) {
+      const id = decodeURIComponent(hashMatch[1]);
+      const target = state.reports.find((r) => r.id === id);
+      if (target) {
+        await openReport(target, { pushHash: false });
+        return;
+      }
     }
+
+    if (stayOnCurrent && state.mode === "reader" && state.activeReportId) {
+      const target = state.reports.find((r) => r.id === state.activeReportId);
+      if (target) {
+        await openReport(target, { pushHash: false });
+        return;
+      }
+    }
+
+    showOverview(false);
   } catch (err) {
     updateConnectionUI(false);
+    showOverview(false);
     renderOnboarding(`Kunde inte ansluta till det privata rapportarkivet: ${err.message}`);
   }
 }
 
-function scoreClass(scoreNum) {
-  if (typeof scoreNum !== "number") return "";
-  if (scoreNum >= 65) return "high";
-  if (scoreNum >= 55) return "mid";
-  return "low";
+function showOverview(pushHash = true) {
+  state.mode = "overview";
+  el("view-overview").classList.remove("hidden");
+  el("view-reader").classList.add("hidden");
+  el("reading-progress").style.width = "0%";
+  disconnectTocObserver();
+  if (pushHash && window.location.hash !== "" && window.location.hash !== "#overview") {
+    history.pushState(null, "", "#overview");
+  }
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+/* -------------------- Archive Ledger & Filtering -------------------- */
+function updateArchiveLedger() {
+  const scored = state.reports.filter((r) => typeof r.score_num === "number" && r.score_num > 0);
+  el("stat-total").textContent = `${state.reports.length} st`;
+
+  if (scored.length > 0) {
+    const top = [...scored].sort((a, b) => b.score_num - a.score_num)[0];
+    const avg = scored.reduce((acc, r) => acc + r.score_num, 0) / scored.length;
+    el("stat-top").textContent = `${top.company.split(" ")[0]} (${top.score_num.toFixed(1).replace(".", ",")})`;
+    el("stat-avg").textContent = `${avg.toFixed(1).replace(".", ",")} / 100`;
+  } else {
+    el("stat-top").textContent = "—";
+    el("stat-avg").textContent = "—";
+  }
+
+  const latest = [...state.reports].sort((a, b) => (b.date || "").localeCompare(a.date || ""))[0];
+  el("stat-latest").textContent = latest && latest.date ? latest.date : "—";
 }
 
 function getFilteredReports() {
@@ -168,7 +262,7 @@ function getFilteredReports() {
   let list = state.reports.filter((r) => {
     if (state.filterType !== "all" && r.type !== state.filterType) return false;
     if (!q) return true;
-    const hay = `${r.company} ${r.ticker} ${r.action} ${r.date}`.toLowerCase();
+    const hay = `${r.company} ${r.ticker} ${r.action} ${r.date} ${r.price} ${r.pw_iv}`.toLowerCase();
     return hay.includes(q);
   });
 
@@ -186,63 +280,186 @@ function getFilteredReports() {
   return list;
 }
 
-function renderReportList() {
-  const ul = el("report-list");
+function renderArchive() {
+  const container = el("archive-content");
   const countEl = el("library-count");
+  el("controls-bar").classList.remove("hidden");
+  el("archive-ledger").classList.remove("hidden");
+
   const filtered = getFilteredReports();
-  countEl.textContent = `${filtered.length} av ${state.reports.length} analyser`;
+  countEl.textContent = `Visar ${filtered.length} av ${state.reports.length} arkiverade analyser`;
 
   if (filtered.length === 0) {
-    ul.innerHTML = `<li style="padding: 18px 12px; color: var(--ink-muted); font-size: 0.85rem;">Inga matchande analyser hittades.</li>`;
+    container.innerHTML = `<div class="empty-state">Inga analyser matchar din sökning eller ditt filter.</div>`;
     return;
   }
 
-  ul.innerHTML = filtered
-    .map((r) => {
-      const active = r.id === state.activeReportId ? "active" : "";
-      const sc = scoreClass(r.score_num);
-      const scoreBadge = r.score_num != null ? `${r.score_num.toFixed(1).replace(".", ",")} / 100` : r.type === "scout" ? "Scout" : "Tema";
-      return `
-        <li>
-          <button type="button" class="report-item ${active}" data-id="${escapeHtml(r.id)}">
-            <div class="item-top">
-              <span class="item-company">${escapeHtml(r.company)}</span>
-              <span class="item-score ${sc}">${escapeHtml(scoreBadge)}</span>
-            </div>
-            <div class="item-meta">
-              <span>${escapeHtml(r.ticker || r.type)}</span>
-              <span>${escapeHtml(r.date || "")}</span>
-            </div>
-            <div class="item-action">${escapeHtml(r.action || "")}</div>
-          </button>
-        </li>`;
-    })
-    .join("");
+  if (state.archiveView === "table") {
+    renderLeagueTable(container, filtered);
+  } else {
+    renderDossierCards(container, filtered);
+  }
+}
 
-  ul.querySelectorAll(".report-item").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const rep = state.reports.find((x) => x.id === btn.dataset.id);
-      if (rep) {
-        openReport(rep);
-        closeMobileDrawer();
+function renderDossierCards(container, list) {
+  container.innerHTML = `
+    <div class="dossier-grid">
+      ${list
+        .map((r) => {
+          const tier = scoreTier(r.score_num);
+          const vTier = actionTier(r.action, r.score_num);
+          const pct = typeof r.score_num === "number" ? Math.min(100, Math.max(0, r.score_num)) : 0;
+          const scoreLabel = formatScore(r.score_num, r.type);
+          return `
+            <button type="button" class="dossier-card ${tier ? `tier-${tier}` : ""}" data-id="${escapeHtml(r.id)}">
+              <div class="card-eyebrow">
+                <span class="card-ticker">${escapeHtml(r.ticker || (r.type === "scout" ? "SCOUT" : "TEMA"))}</span>
+                <span>${escapeHtml(r.date || "—")}</span>
+              </div>
+              <h2 class="card-title">${escapeHtml(r.company)}</h2>
+              <div class="card-score-block">
+                <div class="card-score-head">
+                  <span class="card-score-label">Council-poäng</span>
+                  <span class="card-score-num">${escapeHtml(scoreLabel)}</span>
+                </div>
+                <div class="score-track">
+                  <div class="score-fill ${tier}" style="width: ${pct}%"></div>
+                </div>
+              </div>
+              <div class="card-metrics">
+                <div class="metric-pair">
+                  <span class="metric-k">Kurs vid analys</span>
+                  <span class="metric-v">${escapeHtml(r.price || "—")}</span>
+                </div>
+                <div class="metric-pair">
+                  <span class="metric-k">Inre värde (PW-IV)</span>
+                  <span class="metric-v">${escapeHtml(r.pw_iv || "—")}</span>
+                </div>
+              </div>
+              <div class="card-foot">
+                <span class="verdict-pill ${vTier}" title="${escapeHtml(r.action || "")}">${escapeHtml(r.action && r.action !== "—" ? r.action : "Council-analys")}</span>
+                <span class="card-open-cue">Läs dossier &rarr;</span>
+              </div>
+            </button>`;
+        })
+        .join("")}
+    </div>`;
+
+  container.querySelectorAll(".dossier-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      const rep = state.reports.find((x) => x.id === card.dataset.id);
+      if (rep) openReport(rep);
+    });
+  });
+}
+
+function renderLeagueTable(container, list) {
+  container.innerHTML = `
+    <div class="league-table-wrap">
+      <table class="league-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Bolag &amp; Ticker</th>
+            <th>Datum</th>
+            <th>Kurs</th>
+            <th>PW-IV</th>
+            <th>Council-poäng</th>
+            <th>CIO-Beslut</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list
+            .map((r, idx) => {
+              const tier = scoreTier(r.score_num);
+              const vTier = actionTier(r.action, r.score_num);
+              const pct = typeof r.score_num === "number" ? Math.min(100, Math.max(0, r.score_num)) : 0;
+              const numText =
+                typeof r.score_num === "number"
+                  ? r.score_num.toFixed(1).replace(".", ",")
+                  : r.type === "scout"
+                  ? "Scout"
+                  : "Tema";
+              return `
+                <tr class="league-row" data-id="${escapeHtml(r.id)}" tabindex="0">
+                  <td class="col-rank">${idx + 1}</td>
+                  <td>
+                    <span class="col-company-name">${escapeHtml(r.company)}</span>
+                    <span class="col-company-ticker">${escapeHtml(r.ticker || r.type)}</span>
+                  </td>
+                  <td class="col-mono">${escapeHtml(r.date || "—")}</td>
+                  <td class="col-mono">${escapeHtml(r.price || "—")}</td>
+                  <td class="col-mono">${escapeHtml(r.pw_iv || "—")}</td>
+                  <td>
+                    <div class="table-score-cell">
+                      <div class="table-score-bar">
+                        <div class="score-fill ${tier}" style="width:${pct}%"></div>
+                      </div>
+                      <span class="table-score-val">${escapeHtml(numText)}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <span class="verdict-pill ${vTier}">${escapeHtml(r.action || "—")}</span>
+                  </td>
+                </tr>`;
+            })
+            .join("")}
+        </tbody>
+      </table>
+    </div>`;
+
+  container.querySelectorAll(".league-row").forEach((row) => {
+    const activate = () => {
+      const rep = state.reports.find((x) => x.id === row.dataset.id);
+      if (rep) openReport(rep);
+    };
+    row.addEventListener("click", activate);
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        activate();
       }
     });
   });
 }
 
-/* -------------------- Markdown Reader -------------------- */
-async function openReport(report) {
+/* -------------------- Focused Editorial Reader -------------------- */
+async function openReport(report, { pushHash = true } = {}) {
+  state.mode = "reader";
   state.activeReportId = report.id;
-  renderReportList();
+  disconnectTocObserver();
 
-  const pane = el("reader-pane");
-  pane.innerHTML = `
-    <div class="reader-sheet">
-      <div style="display:flex; align-items:center; gap:10px; color:var(--ink-muted); padding: 24px 0;">
-        <span class="spinner"></span>
-        <span>Laddar rapport för ${escapeHtml(report.company)}...</span>
+  el("view-overview").classList.add("hidden");
+  const reader = el("view-reader");
+  reader.classList.remove("hidden");
+
+  if (pushHash) {
+    const targetHash = `#report/${encodeURIComponent(report.id)}`;
+    if (window.location.hash !== targetHash) {
+      history.pushState(null, "", targetHash);
+    }
+  }
+
+  const ordered = getFilteredReports();
+  const idx = ordered.findIndex((x) => x.id === report.id);
+  const prevRep = idx > 0 ? ordered[idx - 1] : null;
+  const nextRep = idx >= 0 && idx < ordered.length - 1 ? ordered[idx + 1] : null;
+
+  reader.innerHTML = `
+    <div class="reader-subbar">
+      <div class="reader-subbar-inner">
+        <div class="reader-nav-left">
+          <button type="button" class="btn btn-subtle" id="btn-back-overview">&larr; Alla analyser</button>
+        </div>
+        <div class="reader-nav-right">
+          <span class="spinner"></span>
+          <span style="font-size:0.84rem; color:var(--ink-3);">Hämtar dossier för ${escapeHtml(report.company)}...</span>
+        </div>
       </div>
     </div>`;
+
+  el("btn-back-overview").addEventListener("click", () => showOverview(true));
+  window.scrollTo({ top: 0, behavior: "instant" });
 
   try {
     const md = await fetchRepoFileText(report.path, state.latestSha || CONFIG.branch);
@@ -250,59 +467,208 @@ async function openReport(report) {
     const safeHtml = window.DOMPurify ? window.DOMPurify.sanitize(rawHtml) : rawHtml;
     const ghUrl = `https://github.com/${CONFIG.owner}/${CONFIG.repo}/blob/${CONFIG.branch}/${report.path}`;
 
-    pane.innerHTML = `
-      <article class="reader-sheet">
-        <div class="report-toolbar">
-          <div class="report-kpis">
-            <div class="kpi-cell">
-              <span class="kpi-label">Datum</span>
-              <span class="kpi-value">${escapeHtml(report.date || "—")}</span>
-            </div>
-            <div class="kpi-cell">
-              <span class="kpi-label">Kurs</span>
-              <span class="kpi-value">${escapeHtml(report.price || "—")}</span>
-            </div>
-            <div class="kpi-cell">
-              <span class="kpi-label">Poäng</span>
-              <span class="kpi-value">${escapeHtml(report.score || "—")}</span>
-            </div>
-            <div class="kpi-cell">
-              <span class="kpi-label">PW-IV</span>
-              <span class="kpi-value">${escapeHtml(report.pw_iv || "—")}</span>
-            </div>
+    const tier = scoreTier(report.score_num);
+    const pct = typeof report.score_num === "number" ? Math.min(100, Math.max(0, report.score_num)) : 0;
+    const posText = idx >= 0 ? `Dossier ${idx + 1} av ${ordered.length}` : "";
+
+    reader.innerHTML = `
+      <div class="reader-subbar">
+        <div class="reader-subbar-inner">
+          <div class="reader-nav-left">
+            <button type="button" class="btn btn-subtle" id="btn-back-overview">&larr; Alla analyser</button>
+            ${posText ? `<span class="reader-pos">${escapeHtml(posText)}</span>` : ""}
           </div>
-          <div class="toolbar-btns">
-            <a class="btn btn-sm" href="${ghUrl}" target="_blank" rel="noopener">Öppna på GitHub</a>
-            <button type="button" class="btn btn-sm" id="btn-print">Skriv ut / PDF</button>
+          <div class="reader-nav-right">
+            <button type="button" class="btn btn-subtle" id="btn-prev-rep" ${prevRep ? "" : "disabled"}>&lsaquo; Föregående</button>
+            <button type="button" class="btn btn-subtle" id="btn-next-rep" ${nextRep ? "" : "disabled"}>Nästa &rsaquo;</button>
+            <a class="btn btn-subtle" href="${ghUrl}" target="_blank" rel="noopener">GitHub</a>
+            <button type="button" class="btn btn-navy" id="btn-print">Skriv ut / PDF</button>
           </div>
         </div>
-        <div class="markdown-body" id="markdown-body">${safeHtml}</div>
-      </article>`;
+      </div>
 
-    // Wrap tables for horizontal mobile scrolling
-    const body = el("markdown-body");
-    body.querySelectorAll("table").forEach((tbl) => {
-      const wrap = document.createElement("div");
-      wrap.className = "table-wrap";
-      tbl.parentNode.insertBefore(wrap, tbl);
-      wrap.appendChild(tbl);
-    });
+      <header class="dossier-cover">
+        <div class="container">
+          <div class="cover-eyebrow-row">
+            <span class="cover-ticker">${escapeHtml(report.ticker || "INVESTMENT COUNCIL")}</span>
+            <span class="cover-date">Publicerad ${escapeHtml(report.date || "—")}</span>
+          </div>
+          <h1 class="cover-title">${escapeHtml(report.company)}</h1>
+          <p class="cover-verdict-line">${escapeHtml(report.action || "Fullständig Investment Council-analys")}</p>
+          <div class="cover-kpis">
+            <div class="cover-kpi">
+              <span class="cover-kpi-label">Aktuell kurs</span>
+              <span class="cover-kpi-val">${escapeHtml(report.price || "—")}</span>
+            </div>
+            <div class="cover-kpi">
+              <span class="cover-kpi-label">Council-poäng</span>
+              <span class="cover-kpi-val">${escapeHtml(report.score || formatScore(report.score_num, report.type))}</span>
+              ${
+                typeof report.score_num === "number"
+                  ? `<div class="cover-score-track"><div class="score-fill ${tier}" style="width:${pct}%"></div></div>`
+                  : ""
+              }
+            </div>
+            <div class="cover-kpi">
+              <span class="cover-kpi-label">Sannolikhetsvägt värde (PW-IV)</span>
+              <span class="cover-kpi-val">${escapeHtml(report.pw_iv || "—")}</span>
+            </div>
+            <div class="cover-kpi">
+              <span class="cover-kpi-label">CIO-Beslut</span>
+              <span class="cover-kpi-val">${escapeHtml(report.action || "—")}</span>
+            </div>
+          </div>
+        </div>
+      </header>
 
-    el("btn-print").addEventListener("click", () => window.print());
-    pane.scrollIntoView({ behavior: "smooth", block: "start" });
-  } catch (err) {
-    pane.innerHTML = `
-      <div class="reader-sheet">
-        <h2>Kunde inte ladda rapport</h2>
-        <p style="color:var(--semantic-avoid);">${escapeHtml(err.message)}</p>
+      <div class="container">
+        <div class="reader-layout">
+          <aside class="reader-toc" id="reader-toc" aria-label="Innehållsförteckning">
+            <p class="toc-heading">Innehåll</p>
+            <ul class="toc-list" id="toc-list"></ul>
+          </aside>
+
+          <article class="editorial-sheet">
+            <div class="markdown-body" id="markdown-body">${safeHtml}</div>
+          </article>
+        </div>
       </div>`;
+
+    const body = el("markdown-body");
+    enhanceMarkdownBody(body);
+    buildTableOfContents(body);
+
+    el("btn-back-overview").addEventListener("click", () => showOverview(true));
+    if (prevRep) el("btn-prev-rep").addEventListener("click", () => openReport(prevRep));
+    if (nextRep) el("btn-next-rep").addEventListener("click", () => openReport(nextRep));
+    el("btn-print").addEventListener("click", () => window.print());
+  } catch (err) {
+    reader.innerHTML = `
+      <div class="reader-subbar">
+        <div class="reader-subbar-inner">
+          <button type="button" class="btn btn-subtle" id="btn-back-overview">&larr; Alla analyser</button>
+        </div>
+      </div>
+      <div class="container" style="padding-top:32px;">
+        <div class="onboarding-card">
+          <h2>Kunde inte öppna rapporten</h2>
+          <p style="color:var(--sem-low);">${escapeHtml(err.message)}</p>
+        </div>
+      </div>`;
+    el("btn-back-overview").addEventListener("click", () => showOverview(true));
   }
 }
 
+function enhanceMarkdownBody(body) {
+  // 1. Wrap financial tables for crisp horizontal scrolling
+  body.querySelectorAll("table").forEach((tbl) => {
+    const wrap = document.createElement("div");
+    wrap.className = "table-wrap";
+    tbl.parentNode.insertBefore(wrap, tbl);
+    wrap.appendChild(tbl);
+  });
+
+  // 2. Transform GitHub alert blockquotes ([!WARNING], [!TIP], [!CAUTION], [!NOTE], [!IMPORTANT])
+  const alertMap = {
+    WARNING: { cls: "callout-warning", label: "Varning" },
+    CAUTION: { cls: "callout-caution", label: "Kritisk Risk" },
+    TIP: { cls: "callout-tip", label: "CIO-Rekommendation" },
+    NOTE: { cls: "callout-note", label: "Notering" },
+    IMPORTANT: { cls: "callout-important", label: "Viktigt" },
+  };
+
+  body.querySelectorAll("blockquote").forEach((bq) => {
+    const firstP = bq.querySelector("p");
+    if (!firstP) return;
+    const match = firstP.innerHTML.match(/^\s*\[!(WARNING|CAUTION|TIP|NOTE|IMPORTANT)\]\s*(?:<br\s*\/?>|\n)?/i);
+    if (!match) return;
+    const kind = match[1].toUpperCase();
+    const meta = alertMap[kind];
+    if (!meta) return;
+
+    bq.classList.add("callout", meta.cls);
+    firstP.innerHTML = firstP.innerHTML.replace(match[0], "");
+    const titleEl = document.createElement("span");
+    titleEl.className = "callout-title";
+    titleEl.textContent = meta.label;
+    bq.insertBefore(titleEl, firstP);
+  });
+}
+
+function buildTableOfContents(body) {
+  const tocList = el("toc-list");
+  const tocAside = el("reader-toc");
+  const headings = Array.from(body.querySelectorAll("h2"));
+
+  if (headings.length === 0) {
+    tocAside.classList.add("hidden");
+    return;
+  }
+
+  tocList.innerHTML = headings
+    .map((h, i) => {
+      const id = `sec-${i + 1}`;
+      h.id = id;
+      return `<li><a class="toc-link ${i === 0 ? "active" : ""}" href="#${id}" data-target="${id}">${escapeHtml(h.textContent.trim())}</a></li>`;
+    })
+    .join("");
+
+  const links = Array.from(tocList.querySelectorAll(".toc-link"));
+  links.forEach((lnk) => {
+    lnk.addEventListener("click", (e) => {
+      e.preventDefault();
+      const target = document.getElementById(lnk.dataset.target);
+      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
+
+  if ("IntersectionObserver" in window) {
+    state.tocObserver = new IntersectionObserver(
+      (entries) => {
+        const visible = entries.find((entry) => entry.isIntersecting);
+        if (!visible) return;
+        links.forEach((l) => l.classList.toggle("active", l.dataset.target === visible.target.id));
+      },
+      { rootMargin: "-140px 0px -65% 0px", threshold: 0.01 }
+    );
+    headings.forEach((h) => state.tocObserver.observe(h));
+  }
+}
+
+function disconnectTocObserver() {
+  if (state.tocObserver) {
+    state.tocObserver.disconnect();
+    state.tocObserver = null;
+  }
+}
+
+function updateReadingProgress() {
+  if (state.mode !== "reader") return;
+  const doc = document.documentElement;
+  const scrollTop = window.scrollY || doc.scrollTop;
+  const scrollable = Math.max(1, doc.scrollHeight - window.innerHeight);
+  const pct = Math.min(100, Math.max(0, (scrollTop / scrollable) * 100));
+  el("reading-progress").style.width = `${pct}%`;
+}
+
 /* -------------------- Dispatch New Council Analysis -------------------- */
+function openDispatchModal() {
+  if (!state.token) {
+    openSettingsModal();
+    return;
+  }
+  el("dispatch-modal").classList.add("open");
+  setTimeout(() => el("input-ticker").focus(), 40);
+}
+
+function closeDispatchModal() {
+  el("dispatch-modal").classList.remove("open");
+}
+
 async function handleDispatchSubmit(e) {
   e.preventDefault();
   if (!state.token) {
+    closeDispatchModal();
     openSettingsModal();
     return;
   }
@@ -338,12 +704,14 @@ async function handleDispatchSubmit(e) {
     state.activeRunId = null;
     el("input-ticker").value = "";
     el("input-focus").value = "";
-    showRunTracker("queued", "Förfrågan skickad till CIO — väntar på GitHub Actions-kö...", null, []);
+    closeDispatchModal();
+    showRunTracker("queued", `Förfrågan för ${state.activeRunTicker} skickad till CIO — väntar på körning...`, null, []);
     startPollingRun(dispatchedAt);
   } catch (err) {
+    closeDispatchModal();
     showRunTracker(
       "failed",
-      `Kunde inte starta analys: ${err.message} (Kontrollera att din token har behörigheten Actions: Read & Write.)`,
+      `Kunde inte starta analys: ${err.message} (Kontrollera behörigheten Actions: Read & Write.)`,
       null,
       []
     );
@@ -363,13 +731,13 @@ function showRunTracker(status, message, runUrl, steps) {
   const elapsedStr = `${Math.floor(elapsedSec / 60)}m ${String(elapsedSec % 60).padStart(2, "0")}s`;
 
   const spinnerHtml = status === "queued" || status === "in_progress" ? `<span class="spinner"></span>` : "";
-  const linkHtml = runUrl ? `<a href="${runUrl}" target="_blank" rel="noopener">Visa Actions-logg</a>` : "";
+  const linkHtml = runUrl ? `<a href="${runUrl}" target="_blank" rel="noopener">Actions-logg</a>` : "";
 
   const defaultSteps = [
     { label: "1. Köad", state: status === "queued" ? "active" : "done" },
     { label: "2. Fas 0: Marknadsdata", state: status === "in_progress" ? "active" : status === "completed" ? "done" : "" },
-    { label: "3. CIO -> 6 Agenter + DA", state: status === "completed" ? "done" : "" },
-    { label: "4. Publicera & visa rapport", state: status === "completed" ? "done" : "" },
+    { label: "3. CIO + 6 Agenter + DA", state: status === "completed" ? "done" : "" },
+    { label: "4. Publicera rapport", state: status === "completed" ? "done" : "" },
   ];
 
   const chips = (steps && steps.length > 0 ? steps : defaultSteps)
@@ -377,14 +745,21 @@ function showRunTracker(status, message, runUrl, steps) {
     .join("");
 
   tracker.innerHTML = `
-    <div class="run-header">
-      <div class="run-title">${spinnerHtml}<span>${escapeHtml(message)}</span></div>
-      <div class="run-meta">
-        <span>Tid: ${elapsedStr}</span>
-        ${linkHtml}
+    <div class="run-ribbon-inner">
+      <div class="run-status-main">
+        ${spinnerHtml}
+        <span>${escapeHtml(message)}</span>
       </div>
-    </div>
-    <div class="run-steps">${chips}</div>`;
+      <div class="run-steps">${chips}</div>
+      <div class="run-meta">
+        <span>${elapsedStr}</span>
+        ${linkHtml}
+        ${status === "completed" || status === "failed" ? `<button type="button" class="btn btn-subtle" id="btn-dismiss-run" style="padding:3px 9px; font-size:0.74rem;">Stäng</button>` : ""}
+      </div>
+    </div>`;
+
+  const dismiss = el("btn-dismiss-run");
+  if (dismiss) dismiss.addEventListener("click", () => tracker.classList.remove("visible"));
 }
 
 function startPollingRun(dispatchedAt) {
@@ -435,11 +810,11 @@ function startPollingRun(dispatchedAt) {
         if (matching.conclusion === "success") {
           showRunTracker(
             "completed",
-            `Klar! Ny analys för ${state.activeRunTicker} har publicerats och öppnas nu.`,
+            `Klar! Ny dossier för ${state.activeRunTicker} har publicerats och öppnas nu.`,
             matching.html_url,
             stepChips
           );
-          await loadLibrary({ autoSelectLatest: true, selectTicker: state.activeRunTicker });
+          await loadLibrary({ openTicker: state.activeRunTicker });
         } else {
           showRunTracker(
             "failed",
@@ -452,7 +827,7 @@ function startPollingRun(dispatchedAt) {
         const label =
           matching.status === "queued"
             ? `CIO har köat analys av ${state.activeRunTicker}...`
-            : `Investment Council analyserar ${state.activeRunTicker} (CIO + 6 agenter + Djävulens Advokat)...`;
+            : `Investment Council analyserar ${state.activeRunTicker} (CIO + 6 agenter + blind DA)...`;
         showRunTracker(matching.status, label, matching.html_url, stepChips);
       }
     } catch (err) {
@@ -466,31 +841,33 @@ function startPollingRun(dispatchedAt) {
 
 /* -------------------- Onboarding & Settings Modal -------------------- */
 function renderOnboarding(errorText = "") {
-  const pane = el("reader-pane");
-  el("report-list").innerHTML = `<li style="padding: 16px 12px; color: var(--ink-muted); font-size: 0.84rem;">Anslut din GitHub-token för att ladda ditt privata rapportarkiv.</li>`;
-  el("library-count").textContent = "Ej ansluten";
+  el("controls-bar").classList.add("hidden");
+  el("archive-ledger").classList.add("hidden");
+  el("library-count").textContent = "";
 
-  pane.innerHTML = `
-    <div class="setup-card">
-      <h2>Anslut ditt privata Investment Council-arkiv</h2>
+  el("archive-content").innerHTML = `
+    <div class="onboarding-card">
+      <p class="eyebrow">Privat Åtkomst</p>
+      <h2>Anslut ditt Investment Council-arkiv</h2>
       <p>
-        Den här portalen ligger publikt på GitHub Pages utan någon privat data eller API-nyckel i koden.
-        När du anger en begränsad GitHub-token nedan sparas den <strong>enbart lokalt i din webbläsare</strong>
-        och läser/startar analyser direkt mot ditt privata repo <code>${CONFIG.owner}/${CONFIG.repo}</code>.
+        Denna portal innehåller inga privata uppgifter eller API-nycklar i koden.
+        Ange din begränsade GitHub-token nedan — den sparas <strong>enbart lokalt i din webbläsare</strong>
+        och ansluter direkt till <code>${CONFIG.owner}/${CONFIG.repo}</code>.
       </p>
       <ol class="setup-steps">
         <li>Skapa en <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Fine-Grained Personal Access Token</a> på GitHub.</li>
         <li>Under <em>Repository access</em>: välj <strong>Only select repositories</strong> &rarr; <code>investment-council-reports</code>.</li>
         <li>Under <em>Repository permissions</em>: sätt <strong>Contents: Read-only</strong> och <strong>Actions: Read and write</strong>.</li>
-        <li><em>För full 7-agenters AI-analys i molnet:</em> lägg även in <code>ANTHROPIC_API_KEY</code> eller <code>GEMINI_API_KEY</code> under <em>Settings &rarr; Secrets and variables &rarr; Actions</em> i <code>investment-council-reports</code>.</li>
       </ol>
-      <form id="onboard-token-form">
-        <label for="onboard-token-input" style="font-size:0.84rem; font-weight:600;">GitHub Fine-Grained Token (PAT)</label>
-        <div class="token-row">
-          <input id="onboard-token-input" class="input-field input-ticker" type="password" placeholder="github_pat_..." required autocomplete="off" />
-          <button type="submit" class="btn btn-primary">Anslut</button>
+      <form id="onboard-token-form" class="editorial-form">
+        <div class="form-group">
+          <label for="onboard-token-input" class="form-label">GitHub Fine-Grained Token (PAT)</label>
+          <div class="token-row">
+            <input id="onboard-token-input" class="form-input form-input-mono" type="password" placeholder="github_pat_..." required autocomplete="off" />
+            <button type="submit" class="btn btn-navy">Anslut arkiv</button>
+          </div>
+          <div id="onboard-error" class="error-msg ${errorText ? "visible" : ""}">${escapeHtml(errorText)}</div>
         </div>
-        <div id="onboard-error" class="error-msg ${errorText ? "visible" : ""}">${escapeHtml(errorText)}</div>
       </form>
     </div>`;
 
@@ -500,7 +877,7 @@ function renderOnboarding(errorText = "") {
     if (!val) return;
     state.token = val;
     localStorage.setItem(CONFIG.storageKeyToken, val);
-    await loadLibrary({ autoSelectLatest: true });
+    await loadLibrary();
   });
 }
 
@@ -513,29 +890,67 @@ function closeSettingsModal() {
   el("settings-modal").classList.remove("open");
 }
 
-function openMobileDrawer() {
-  el("library-rail").classList.add("open");
-}
-
-function closeMobileDrawer() {
-  el("library-rail").classList.remove("open");
-}
-
-function escapeHtml(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
 /* -------------------- Bootstrap -------------------- */
 document.addEventListener("DOMContentLoaded", () => {
   initTheme();
+
+  // Sync saved view toggle (cards vs table)
+  document.querySelectorAll(".vt-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === state.archiveView);
+    btn.addEventListener("click", () => {
+      state.archiveView = btn.dataset.view;
+      localStorage.setItem(CONFIG.storageKeyView, state.archiveView);
+      document.querySelectorAll(".vt-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      renderArchive();
+    });
+  });
+
+  // Navigation
+  el("brand-home").addEventListener("click", (e) => {
+    e.preventDefault();
+    showOverview(true);
+  });
+
+  window.addEventListener("hashchange", () => {
+    const m = window.location.hash.match(/^#report\/(.+)$/);
+    if (m) {
+      const rep = state.reports.find((r) => r.id === decodeURIComponent(m[1]));
+      if (rep && (state.mode !== "reader" || state.activeReportId !== rep.id)) {
+        openReport(rep, { pushHash: false });
+      }
+    } else if (state.mode !== "overview") {
+      showOverview(false);
+    }
+  });
+
+  // Scroll progress
+  window.addEventListener("scroll", updateReadingProgress, { passive: true });
+
+  // Theme & Refresh
   el("btn-theme").addEventListener("click", toggleTheme);
+  el("btn-refresh").addEventListener("click", () => loadLibrary({ stayOnCurrent: true }));
+
+  // Dispatch Modal
+  el("btn-open-dispatch").addEventListener("click", openDispatchModal);
+  el("btn-hero-dispatch").addEventListener("click", openDispatchModal);
+  el("btn-close-dispatch").addEventListener("click", closeDispatchModal);
+  el("btn-cancel-dispatch").addEventListener("click", closeDispatchModal);
+  el("dispatch-modal").addEventListener("click", (e) => {
+    if (e.target === el("dispatch-modal")) closeDispatchModal();
+  });
+  el("dispatch-form").addEventListener("submit", handleDispatchSubmit);
+
+  document.querySelectorAll(".chip-btn").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      el("input-ticker").value = chip.dataset.ticker;
+      el("input-ticker").focus();
+    });
+  });
+
+  // Settings Modal
   el("btn-settings").addEventListener("click", openSettingsModal);
   el("btn-close-modal").addEventListener("click", closeSettingsModal);
+  el("btn-cancel-settings").addEventListener("click", closeSettingsModal);
   el("settings-modal").addEventListener("click", (e) => {
     if (e.target === el("settings-modal")) closeSettingsModal();
   });
@@ -550,7 +965,7 @@ document.addEventListener("DOMContentLoaded", () => {
       localStorage.removeItem(CONFIG.storageKeyToken);
     }
     closeSettingsModal();
-    await loadLibrary({ autoSelectLatest: true });
+    await loadLibrary();
   });
 
   el("btn-clear-token").addEventListener("click", () => {
@@ -560,35 +975,47 @@ document.addEventListener("DOMContentLoaded", () => {
     localStorage.removeItem(CONFIG.storageKeyToken);
     closeSettingsModal();
     updateConnectionUI(false);
+    showOverview(false);
     renderOnboarding();
   });
 
-  el("dispatch-form").addEventListener("submit", handleDispatchSubmit);
-
+  // Search, Filter & Sort
   el("input-search").addEventListener("input", (e) => {
     state.searchQuery = e.target.value;
-    renderReportList();
+    renderArchive();
   });
 
   el("select-sort").addEventListener("change", (e) => {
     state.sortBy = e.target.value;
-    renderReportList();
+    renderArchive();
   });
 
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
+  document.querySelectorAll(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       state.filterType = btn.dataset.filter;
-      renderReportList();
+      renderArchive();
     });
   });
 
-  el("btn-mobile-drawer").addEventListener("click", () => {
-    el("library-rail").classList.toggle("open");
+  // Keyboard shortcuts (Esc closes modals; N opens new analysis when not typing)
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeDispatchModal();
+      closeSettingsModal();
+    } else if (
+      (e.key === "n" || e.key === "N") &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName) &&
+      state.token
+    ) {
+      e.preventDefault();
+      openDispatchModal();
+    }
   });
 
-  el("btn-refresh").addEventListener("click", () => loadLibrary({ selectId: state.activeReportId }));
-
-  loadLibrary({ autoSelectLatest: true });
+  loadLibrary();
 });
